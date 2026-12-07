@@ -40,13 +40,38 @@ _SEARCH_URLS = [
 ]
 _SEARCH_URL = _SEARCH_URLS[0]      # kept for callers that import it directly
 
+# Rate-limit handling. A 429 from LinkedIn comes with a JavaScript bot-check
+# page, which means the IP is throttled. Every extra request extends the
+# block, so: wait once, and if it is still 429, stop LinkedIn for this run.
+_PACE_SECONDS = 2.5        # gap between any two LinkedIn requests
+_BACKOFF_SECONDS = 45      # one wait after the first 429 of a run
+_MAX_429 = 2               # 429s allowed before LinkedIn is skipped this run
+
+
+class RateLimited(Exception):
+    """LinkedIn throttled this IP; stop querying for the rest of the run."""
+
+
+_state = {"n429": 0, "last": 0.0}
+
+
+def _pace() -> None:
+    gap = time.monotonic() - _state["last"]
+    if gap < _PACE_SECONDS:
+        time.sleep(_PACE_SECONDS - gap)
+    _state["last"] = time.monotonic()
+
 
 def _fetch(params: dict) -> requests.Response | None:
-    """GET the guest search API, falling back across known endpoint paths."""
+    """GET the guest search API, falling back across known endpoint paths.
+
+    Raises RateLimited when LinkedIn keeps answering 429.
+    """
     global _SEARCH_URL
     ordered = [_SEARCH_URL] + [u for u in _SEARCH_URLS if u != _SEARCH_URL]
     last_status = None
     for url in ordered:
+        _pace()
         try:
             r = _SESSION.get(url, params=params, timeout=15)
         except Exception as e:
@@ -58,6 +83,15 @@ def _fetch(params: dict) -> requests.Response | None:
                 _SEARCH_URL = url          # stick with the one that works
             return r
         last_status = r.status_code
+        # On a 429, try the other path before waiting: measured Dec 2026, one
+        # path answered 429 while the other returned jobs at the same moment.
+    if last_status == 429:
+        _state["n429"] += 1
+        if _state["n429"] >= _MAX_429:
+            raise RateLimited()
+        log.warning(f"LinkedIn: HTTP 429 on every path, waiting {_BACKOFF_SECONDS}s once")
+        time.sleep(_BACKOFF_SECONDS)
+        return _fetch(params)
     log.warning(f"LinkedIn: all endpoints failed (last HTTP {last_status})")
     return None
 
@@ -79,6 +113,9 @@ def _get_ids(params: dict) -> set:
 def fetch_linkedin_jobs(cutoff: datetime, us_only: bool = True) -> list[dict]:
     jobs: list[dict] = []
     seen_ids: set = set()
+    # The 429 count is per run. It used to carry over for the life of the
+    # dashboard, so one throttled scan disabled LinkedIn until a restart.
+    _state["n429"] = 0
 
     # Compute f_TPR from cutoff — LinkedIn filters server-side by seconds.
     # e.g. 2h lookback → r7200, 1h → r3600. Cap at 24h (r86400).
@@ -132,11 +169,12 @@ def fetch_linkedin_jobs(cutoff: datetime, us_only: bool = True) -> list[dict]:
                     if jid in easy_ids:
                         continue
 
-                    # Skip reposts — LinkedIn shows "Reposted X hours ago"
-                    # in the card's time element for recycled postings
+                    # LinkedIn shows "Reposted X hours ago" on recycled
+                    # postings. They are flagged rather than dropped here so
+                    # process_jobs can count them against the original; they
+                    # are still never saved as a new job.
                     time_check = card.find("time")
-                    if time_check and "repost" in time_check.get_text(" ").lower():
-                        continue
+                    reposted = bool(time_check and "repost" in time_check.get_text(" ").lower())
 
                     seen_ids.add(jid)
 
@@ -175,12 +213,19 @@ def fetch_linkedin_jobs(cutoff: datetime, us_only: bool = True) -> list[dict]:
                         "pay":       re.sub(r"\s+", " ", salary_el.get_text(" ", strip=True)) if salary_el else "",
                         "job_type":  jobmeta.job_type("", title),
                         "workplace": jobmeta.workplace("", title, location),
+                        "reposted":  reposted,
                     })
 
                 time.sleep(1.2)
 
+        except RateLimited:
+            # Stop here and keep what this run already found. Caught per query
+            # before, so every remaining query failed the same way, silently.
+            log.warning(f"LinkedIn: rate limited, stopping after {len(jobs)} jobs "
+                        f"(query {_QUERIES.index(query) + 1} of {len(_QUERIES)})")
+            break
         except Exception as e:
-            log.debug(f"LinkedIn query='{query}': {e}")
+            log.warning(f"LinkedIn query='{query}': {e}")
 
     # NOTE: an earlier version dropped jobs whose ID sat far below the batch
     # maximum, on the theory that LinkedIn re-dates reposts but keeps the old

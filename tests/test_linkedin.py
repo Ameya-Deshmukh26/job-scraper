@@ -161,7 +161,11 @@ def test_easy_apply_ids_are_excluded(monkeypatch):
     assert li.fetch_linkedin_jobs(datetime.now(timezone.utc) - timedelta(hours=1)) == []
 
 
-def test_reposted_marker_is_dropped(monkeypatch):
+def test_reposted_marker_is_flagged(monkeypatch):
+    """
+    Kept and flagged, not dropped here: process_jobs counts it against the
+    original posting, and never saves it as a new job (tests/test_ghost.py).
+    """
     def fake_get(url, params=None, timeout=None):
         if (params or {}).get("f_AL") == "true":
             return FakeResp(_card("9999", "Easy", "EasyCo"))
@@ -174,7 +178,7 @@ def test_reposted_marker_is_dropped(monkeypatch):
     monkeypatch.setattr(li, "_QUERIES", ["data analyst"])
     monkeypatch.setattr(li.time, "sleep", lambda *_: None)
     jobs = li.fetch_linkedin_jobs(datetime.now(timezone.utc) - timedelta(hours=1))
-    assert jobs == [], "a card marked 'Reposted' should be skipped"
+    assert [j["reposted"] for j in jobs] == [True]
 
 
 def test_job_fields_are_parsed(captured):
@@ -187,3 +191,42 @@ def test_job_fields_are_parsed(captured):
     # "Just now" is read as the posting time; the datetime attribute is only the day
     posted = datetime.fromisoformat(j["posted_at"])
     assert timedelta(0) <= datetime.now(timezone.utc) - posted < timedelta(minutes=5)
+
+
+# ── rate limits (Dec 2026) ────────────────────────────────────────────────
+
+def test_a_429_on_one_path_falls_back_to_the_other(monkeypatch):
+    """Measured: one path answered 429 while the other returned jobs."""
+    def fake_get(url, params=None, timeout=None):
+        if url.endswith("search-results"):
+            return FakeResp("blocked", status=429)
+        if (params or {}).get("f_AL") == "true" or (params or {}).get("start", 0) >= 25:
+            return FakeResp("")
+        return FakeResp(_card("4453331917", "Data Analyst", "FreshCo"))
+
+    monkeypatch.setattr(li._SESSION, "get", fake_get)
+    monkeypatch.setattr(li, "_QUERIES", ["data analyst"])
+    monkeypatch.setattr(li.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(li, "_SEARCH_URL", li._SEARCH_URLS[0])
+    jobs = li.fetch_linkedin_jobs(datetime.now(timezone.utc) - timedelta(hours=1))
+    assert [j["company"] for j in jobs] == ["FreshCo"]
+
+
+def test_a_throttled_run_does_not_disable_the_next_run(monkeypatch):
+    """The 429 count used to live for the whole dashboard session."""
+    blocked = {"on": True}
+
+    def fake_get(url, params=None, timeout=None):
+        if blocked["on"]:
+            return FakeResp("blocked", status=429)
+        if (params or {}).get("f_AL") == "true" or (params or {}).get("start", 0) >= 25:
+            return FakeResp("")
+        return FakeResp(_card("4453331917", "Data Analyst", "FreshCo"))
+
+    monkeypatch.setattr(li._SESSION, "get", fake_get)
+    monkeypatch.setattr(li, "_QUERIES", ["data analyst", "data scientist"])
+    monkeypatch.setattr(li.time, "sleep", lambda *_: None)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    assert li.fetch_linkedin_jobs(cutoff) == []        # throttled: stops early, no crash
+    blocked["on"] = False
+    assert len(li.fetch_linkedin_jobs(cutoff)) == 1    # next run works again
