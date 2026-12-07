@@ -67,9 +67,12 @@ def api_jobs():
     jobs = [j for j in jobs if j.get("applied")
             or (_is_right_level(j.get("title", "")) and not _is_blocked(j.get("company", "")))]
     # Tag each job with H-1B sponsor status (cached lookup, fast)
+    from ghost import signals as ghost_signals
     from ranking import match_score
     for j in jobs:
         j["h1b_sponsor"] = is_h1b_sponsor(j.get("company", ""))
+        j["ghost"] = ghost_signals(j)
+        j["likely_ghost"] = j["ghost"]["likely_ghost"]
         j["match"] = match_score(j)
         annotate_startup(j)
         # Staffing/contract shops are ranked down, so flag them explicitly:

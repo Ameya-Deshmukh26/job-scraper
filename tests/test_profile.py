@@ -198,6 +198,12 @@ def test_a_job_failing_the_years_check_is_saved_hidden(monkeypatch):
         def mark_needs_review(self, job_id, reason):
             flagged[job_id] = reason
 
+        def original_for(self, *_):
+            return None
+
+        def touch_seen(self, ids):
+            pass
+
     monkeypatch.setattr(main, "MAX_YEARS_REQUIRED", 4)
     jobs = [{"id": "a", "title": "Data Scientist", "company": "Acme", "location": "Boston, MA",
              "url": "https://ok", "description": "2+ years of experience with SQL"},

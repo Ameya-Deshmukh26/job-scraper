@@ -77,6 +77,9 @@ def match_score(job: dict) -> int:
     # Company quality
     if is_staffing(company):
         score -= 22
+    # Reposted again and again, or open for months: likely a ghost job
+    if job.get("likely_ghost"):
+        score -= 15
     if NEEDS_SPONSORSHIP and job.get("h1b_sponsor"):
         score += 12   # sponsorship track record is critical on a visa
 

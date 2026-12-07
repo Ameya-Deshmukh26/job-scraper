@@ -519,6 +519,9 @@
     .tag-work           { background: rgba(56,189,248,.10); color: #7dd3fc; border: 1px solid rgba(56,189,248,.22); }
     .nav-filter         { background: var(--surface, #111827); color: var(--text, #e5e7eb); border: 1px solid rgba(255,255,255,.12);
                           border-radius: 6px; font-size: 11px; padding: 3px 6px; }
+    .tag-ghost          { background: rgba(248,113,113,.12); color: #fca5a5; border: 1px solid rgba(248,113,113,.3); }
+    .tag-ghost.note     { background: transparent; color: #fdba74; border: 1px dashed rgba(253,186,116,.35); }
+    .nav-check          { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
     .tag-pay            { background: rgba(52,211,153,.12); color: #34d399; border: 1px solid rgba(52,211,153,.25); font-weight:600; }
     .tag-src-staffing   { background: rgba(148,163,184,.12); color: #94a3b8; }
     .dot-staffing       { background: #94a3b8; }
@@ -1132,6 +1135,9 @@
       <option value="remote-hybrid">Remote or hybrid</option>
       <option value="onsite">On-site only</option>
     </select>
+    <label class="nav-check" title="Reposted on 2+ days, or open 45+ days and still listed">
+      <input type="checkbox" id="f-ghost" onchange="metaFiltersChanged()" /> Hide likely ghosts
+    </label>
   </div>
 </nav>
 
@@ -1678,6 +1684,8 @@ function passesMeta(j) {
   if (w === "remote" && place !== "Remote") return false;
   if (w === "remote-hybrid" && place !== "Remote" && place !== "Hybrid") return false;
   if (w === "onsite" && place !== "On-site") return false;
+  const g = document.getElementById("f-ghost");
+  if (g && g.checked && j.likely_ghost) return false;
   return true;
 }
 
@@ -1685,6 +1693,7 @@ function metaFiltersChanged() {
   try {
     localStorage.setItem("f-type", document.getElementById("f-type").value);
     localStorage.setItem("f-work", document.getElementById("f-work").value);
+    localStorage.setItem("f-ghost", document.getElementById("f-ghost").checked ? "1" : "");
   } catch (e) { /* private window: filters still work, just not remembered */ }
   render(); renderLinkedinTab(); renderPortal(); renderWorkdayTab();
 }
@@ -1696,6 +1705,8 @@ function restoreMetaFilters() {
       const el = document.getElementById(id);
       if (v && el && [...el.options].some(o => o.value === v)) el.value = v;
     }
+    const g = document.getElementById("f-ghost");
+    if (g) g.checked = localStorage.getItem("f-ghost") === "1";
   } catch (e) { /* ignore */ }
 }
 
@@ -1705,7 +1716,12 @@ function metaTags(j) {
     ? `<span class="tag tag-type${j.job_type === "Full-time" ? " ft" : ""}">${esc(j.job_type)}</span>` : "";
   const work = j.workplace ? `<span class="tag tag-work">${esc(j.workplace)}</span>` : "";
   const pay = j.pay ? `<span class="tag tag-pay" title="Pay shown by the source">${esc(j.pay)}</span>` : "";
-  return pay + type + work;
+  const g = j.ghost || {};
+  const ghost = (g.labels || []).length
+    ? `<span class="tag tag-ghost${j.likely_ghost ? "" : " note"}" title="${j.likely_ghost
+        ? "Likely ghost job: reposted on 2+ days, or open 45+ days and still listed"
+        : "Seen before; not enough to call it a ghost"}">${j.likely_ghost ? "👻 " : ""}${esc(g.labels.join(" · "))}</span>` : "";
+  return ghost + pay + type + work;
 }
 
 function isTooSenior(j) {

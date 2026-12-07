@@ -399,6 +399,7 @@ def process_jobs(jobs: list[dict], tracker: JobTracker, jd_check: bool = True) -
     # Phase 1 — cheap filters + dedupe against DB and within the batch
     candidates: list[dict] = []
     batch_keys: set = set()
+    still_listed: list[str] = []
     for job in jobs:
         if not _matches_keyword(job["title"]):
             continue
@@ -412,13 +413,21 @@ def process_jobs(jobs: list[dict], tracker: JobTracker, jd_check: bool = True) -
         if job["id"] in batch_keys or key in batch_keys:
             continue
         if tracker.seen(job["id"]):
+            still_listed.append(job["id"])      # same posting, still up
             continue
-        if tracker.seen_by_title_company(job["title"], job["company"]):
-            tracker.mark_seen({**job, "title": "__repost__"})
+        original = tracker.original_for(job["title"], job["company"])
+        if original:
+            tracker.record_repost(original, job)  # same role, new posting: a repost
+            continue
+        if job.get("reposted"):
+            # LinkedIn marks it "Reposted" but the first posting is not in the
+            # database: still not saved as new, as before
             continue
         batch_keys.add(job["id"])
         batch_keys.add(key)
         candidates.append(job)
+
+    tracker.touch_seen(still_listed)
 
     # Phase 2 — per-job details and the years check, parallel. Only new
     # jobs that passed the cheap filters get here, so per-job calls stay few.
